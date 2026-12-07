@@ -1,4 +1,4 @@
-import { getAccountsOAuthBaseUrl } from '../../../utils/accounts';
+import { $fetchAccountsApi, getWebsiteOAuthConfig } from '../../../utils/accounts';
 /**
  * Extension/DesQTA login: username + password → access token.
  * Proxies to accounts OAuth using resource owner password credentials grant.
@@ -13,19 +13,20 @@ export default defineEventHandler(async (event) => {
     });
   }
 
-  const config = useRuntimeConfig();
+  const oauth = getWebsiteOAuthConfig(event);
 
   try {
-    const tokenResponse = await $fetch<{ access_token?: string; expires_in?: number; error?: string }>(
-      `${getAccountsOAuthBaseUrl(event)}/api/oauth/token`,
+    const tokenResponse = await $fetchAccountsApi<{ access_token?: string; expires_in?: number; error?: string }>(
+      event,
+      '/api/oauth/token',
       {
         method: 'POST',
         body: {
           grant_type: 'password',
           username: body.username,
           password: body.password,
-          client_id: config.oauthClientId,
-          client_secret: config.oauthClientSecret
+          client_id: oauth.oauthClientId,
+          client_secret: oauth.oauthClientSecret
         }
       }
     );

@@ -1,4 +1,4 @@
-import { getAccountsOAuthBaseUrl } from '../../utils/accounts';
+import { getAccountsOAuthBaseUrl, getWebsiteOAuthConfig } from '../../utils/accounts';
 import {
   AUTH_REDIRECT_COOKIE_NAME,
   getAuthRedirectCookieSetOptions,
@@ -6,10 +6,10 @@ import {
 } from '~/utils/auth-session';
 
 export default defineEventHandler(async (event) => {
-  const config = useRuntimeConfig(event);
-  const redirectUri = config.oauthRedirectUri;
+  const oauth = getWebsiteOAuthConfig(event);
+  const redirectUri = oauth.oauthRedirectUri;
 
-  if (!config.oauthClientId?.trim()) {
+  if (!oauth.oauthClientId?.trim()) {
     throw createError({
       statusCode: 503,
       statusMessage:
@@ -27,7 +27,7 @@ export default defineEventHandler(async (event) => {
   }
 
   const params = new URLSearchParams({
-    client_id: config.oauthClientId,
+    client_id: oauth.oauthClientId,
     redirect_uri: redirectUri,
     response_type: 'code',
   });

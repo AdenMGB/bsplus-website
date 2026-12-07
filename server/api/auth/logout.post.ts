@@ -1,4 +1,4 @@
-import { getAccountsOAuthBaseUrl } from '../../utils/accounts';
+import { $fetchAccountsApi, getWebsiteOAuthConfig } from '../../utils/accounts';
 import {
   AUTH_REFRESH_COOKIE_NAME,
   AUTH_TOKEN_COOKIE_NAME,
@@ -7,17 +7,17 @@ import {
 } from '~/utils/auth-session';
 
 export default defineEventHandler(async (event) => {
-  const config = useRuntimeConfig(event);
+  const oauth = getWebsiteOAuthConfig(event);
   const refreshToken = getCookie(event, AUTH_REFRESH_COOKIE_NAME);
 
-  if (refreshToken && config.oauthClientId && config.oauthClientSecret) {
+  if (refreshToken && oauth.oauthClientId && oauth.oauthClientSecret) {
     try {
-      await $fetch(`${getAccountsOAuthBaseUrl(event)}/api/oauth/revoke`, {
+      await $fetchAccountsApi(event, '/api/oauth/revoke', {
         method: 'POST',
         body: {
           refresh_token: refreshToken,
-          client_id: config.oauthClientId,
-          client_secret: config.oauthClientSecret,
+          client_id: oauth.oauthClientId,
+          client_secret: oauth.oauthClientSecret,
         },
       });
     } catch {
