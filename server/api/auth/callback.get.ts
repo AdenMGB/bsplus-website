@@ -1,4 +1,4 @@
-import { exchangeAccountsAuthorizationCode } from '../../utils/accounts';
+import { exchangeAccountsAuthorizationCode, getWebsiteOAuthConfig } from '../../utils/accounts';
 import {
   AUTH_REDIRECT_COOKIE_NAME,
   AUTH_REFRESH_COOKIE_NAME,
@@ -9,11 +9,10 @@ import {
 } from '~/utils/auth-session';
 
 export default defineEventHandler(async (event) => {
-  const config = useRuntimeConfig(event);
   const query = getQuery(event);
   const rawCode = query.code;
   const code = typeof rawCode === 'string' ? rawCode : null;
-  const redirectUri = config.oauthRedirectUri;
+  const redirectUri = getWebsiteOAuthConfig(event).oauthRedirectUri;
 
   if (!code) {
     return sendRedirect(event, '/?error=no_code');

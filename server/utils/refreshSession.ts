@@ -1,5 +1,5 @@
 import type { H3Event } from 'h3';
-import { getAccountsOAuthBaseUrl } from './accounts';
+import { $fetchAccountsApi, getWebsiteOAuthConfig } from './accounts';
 import {
   AUTH_REFRESH_COOKIE_NAME,
   AUTH_TOKEN_COOKIE_NAME,
@@ -15,7 +15,7 @@ interface RefreshResponse {
 }
 
 export async function refreshSession(event: H3Event): Promise<RefreshResponse> {
-  const config = useRuntimeConfig(event);
+  const oauth = getWebsiteOAuthConfig(event);
   const refreshToken = getCookie(event, AUTH_REFRESH_COOKIE_NAME);
 
   if (!refreshToken) {
@@ -25,12 +25,12 @@ export async function refreshSession(event: H3Event): Promise<RefreshResponse> {
     });
   }
 
-  const data = await $fetch<RefreshResponse>(`${getAccountsOAuthBaseUrl(event)}/api/oauth/refresh`, {
+  const data = await $fetchAccountsApi<RefreshResponse>(event, '/api/oauth/refresh', {
     method: 'POST',
     body: {
       refresh_token: refreshToken,
-      client_id: config.oauthClientId,
-      client_secret: config.oauthClientSecret,
+      client_id: oauth.oauthClientId,
+      client_secret: oauth.oauthClientSecret,
     },
   });
 

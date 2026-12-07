@@ -2,10 +2,12 @@ import type { H3Event } from 'h3';
 import { getRequestHost } from 'h3';
 import { getSiteIntegrationSettings } from './site-integrations';
 
-const PRODUCTION_ACCOUNTS_URL = 'https://accounts.betterseqta.org';
+const PRODUCTION_ACCOUNTS_PUBLIC_URL = 'https://accounts.betterseqta.org';
+const PRODUCTION_ACCOUNTS_SERVER_URL = 'https://worker.accounts.betterseqta.org';
+const ACCOUNTS_FORWARDED_HOST = 'accounts.betterseqta.org';
 
-/** @deprecated Use getAccountsOAuthBaseUrl() — kept for gradual migration */
-export const ACCOUNTS_OAUTH_BASE_URL = PRODUCTION_ACCOUNTS_URL;
+/** Browser-facing authorize/login links */
+export const ACCOUNTS_OAUTH_BASE_URL = PRODUCTION_ACCOUNTS_PUBLIC_URL;
 
 export interface AccountsCredentials {
   apiKey: string;
@@ -37,6 +39,32 @@ function getCloudflareEnv(event?: H3Event | null) {
     (globalThis as any).__env__ ??
     null
   );
+}
+
+export interface WebsiteOAuthConfig {
+  oauthClientId: string;
+  oauthClientSecret: string;
+  oauthRedirectUri: string;
+}
+
+/** Prefer Worker secrets (runtime); fall back to Nitro runtimeConfig (build-time .env). */
+export function getWebsiteOAuthConfig(event?: H3Event | null): WebsiteOAuthConfig {
+  const cfEnv = getCloudflareEnv(event);
+  let runtime: { oauthClientId?: string; oauthClientSecret?: string; oauthRedirectUri?: string } = {};
+  try {
+    runtime = useRuntimeConfig(event as H3Event);
+  } catch {
+    // Outside request context (tests)
+  }
+
+  const pick = (cfKey: string, runtimeKey: keyof typeof runtime) =>
+    String(cfEnv?.[cfKey] ?? runtime[runtimeKey] ?? '').trim();
+
+  return {
+    oauthClientId: pick('NUXT_OAUTH_CLIENT_ID', 'oauthClientId'),
+    oauthClientSecret: pick('NUXT_OAUTH_CLIENT_SECRET', 'oauthClientSecret'),
+    oauthRedirectUri: pick('NUXT_OAUTH_REDIRECT_URI', 'oauthRedirectUri'),
+  };
 }
 
 export function isLocalServiceUrl(url: string): boolean {
@@ -95,6 +123,7 @@ function readDevServiceUrl(
   return raw ? String(raw).replace(/\/$/, '') : null;
 }
 
+/** Public origin for browser redirects (oauth/authorize, profile links). */
 export function getAccountsOAuthBaseUrl(event?: H3Event | null): string {
   const devUrl = readDevServiceUrl('DEV_ACCOUNTS_URL', event);
   if (devUrl && isLocalDev(event)) {
@@ -103,13 +132,119 @@ export function getAccountsOAuthBaseUrl(event?: H3Event | null): string {
   if (isLocalDev(event)) {
     return 'http://localhost:8788';
   }
-  return PRODUCTION_ACCOUNTS_URL;
+  return PRODUCTION_ACCOUNTS_PUBLIC_URL;
+}
+
+/** Prefer public `accounts` (edge); fall back to worker hostname when CF subrequests loop. */
+export function getAccountsServerApiBaseUrl(event?: H3Event | null): string {
+  return getAccountsOAuthBaseUrl(event);
+}
+
+function isAccountsRedirectLoopError(error: unknown): boolean {
+  const message = String((error as { message?: string })?.message ?? error ?? '');
+  return message.includes('Too many redirects') || message.includes('redirect');
+}
+
+/** Server OAuth/API: from Cloudflare Workers, call worker.accounts first (no redirect loop), then public edge. */
+type AccountsFetchInit = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: Record<string, unknown> | string;
+};
+
+function headersForAccountsBase(
+  base: string,
+  initHeaders: Record<string, string> | undefined,
+  event: H3Event | null | undefined,
+): Record<string, string> {
+  if (base === PRODUCTION_ACCOUNTS_SERVER_URL) {
+    return accountsServerApiHeaders(initHeaders, event);
+  }
+  return {
+    'Content-Type': 'application/json',
+    ...initHeaders,
+  };
+}
+
+export async function $fetchAccountsApi<T>(
+  event: H3Event | null | undefined,
+  path: string,
+  init: AccountsFetchInit = {},
+): Promise<T> {
+  if (isLocalDev(event)) {
+    return $fetch<T>(`${getAccountsOAuthBaseUrl(event)}${path}`, init);
+  }
+
+  // Worker hostname first: bs-website runs on CF; public hostname may return 3xx without throwing.
+  const bases = [PRODUCTION_ACCOUNTS_SERVER_URL, PRODUCTION_ACCOUNTS_PUBLIC_URL];
+
+  let lastError: unknown;
+  for (let i = 0; i < bases.length; i++) {
+    const base = bases[i]!;
+    const headers = headersForAccountsBase(
+      base,
+      init.headers as Record<string, string> | undefined,
+      event,
+    );
+    const url = `${base}${path}`;
+    try {
+      const response = await $fetch.raw<T>(url, {
+        ...init,
+        headers,
+        redirect: 'manual',
+      });
+      const status = response.status;
+      if (status >= 300 && status < 400) {
+        lastError = createError({ statusCode: status, statusMessage: `Accounts redirect (${status})` });
+        continue;
+      }
+      if (status >= 500 && i < bases.length - 1) {
+        lastError = createError({ statusCode: status, statusMessage: response.statusText });
+        continue;
+      }
+      if (!response.ok) {
+        const data = response._data as { error?: string } | string | null;
+        const message =
+          typeof data === 'object' && data?.error
+            ? data.error
+            : response.statusText || 'Accounts API error';
+        throw createError({ statusCode: status, statusMessage: message, data });
+      }
+      return response._data as T;
+    } catch (error) {
+      lastError = error;
+      if (isAccountsRedirectLoopError(error) && i < bases.length - 1) {
+        continue;
+      }
+      const status =
+        (error as { statusCode?: number })?.statusCode
+        ?? (error as { response?: { status?: number } })?.response?.status;
+      if (status && status >= 300 && status < 400 && i < bases.length - 1) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError ?? createError({ statusCode: 502, statusMessage: 'Accounts API unavailable' });
+}
+
+export function accountsServerApiHeaders(
+  extra?: Record<string, string>,
+  event?: H3Event | null,
+): Record<string, string> {
+  if (isLocalDev(event)) {
+    return { ...extra };
+  }
+  return {
+    'X-Forwarded-Host': ACCOUNTS_FORWARDED_HOST,
+    ...extra,
+  };
 }
 
 export async function getAccountsApiCredentials(event?: H3Event | null): Promise<AccountsCredentials> {
   const cfEnv = getCloudflareEnv(event);
   const devAccountsUrl = readDevServiceUrl('DEV_ACCOUNTS_URL', event);
-  const productionFallback = PRODUCTION_ACCOUNTS_URL;
+  const productionFallback = PRODUCTION_ACCOUNTS_PUBLIC_URL;
 
   let storedApiKey = '';
   if (event) {
@@ -184,8 +319,7 @@ export function normalizeAccountsUser(user: AccountsUserInfo, event?: H3Event | 
 }
 
 export async function fetchAccountsUserInfo(event: H3Event, accessToken: string): Promise<AccountsUserInfo> {
-  const accountsBase = getAccountsOAuthBaseUrl(event);
-  const user = await $fetch<AccountsUserInfo>(`${accountsBase}/api/oauth/userinfo`, {
+  const user = await $fetchAccountsApi<AccountsUserInfo>(event, '/api/oauth/userinfo', {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -199,14 +333,12 @@ export async function exchangeAccountsAuthorizationCode(
   code: string,
   redirectUri: string
 ): Promise<AccountsTokenResponse> {
-  const config = useRuntimeConfig(event);
-  const accountsBase = getAccountsOAuthBaseUrl(event);
-
-  const tokenResponse = await $fetch<AccountsTokenResponse>(`${accountsBase}/api/oauth/token`, {
+  const oauth = getWebsiteOAuthConfig(event);
+  const tokenResponse = await $fetchAccountsApi<AccountsTokenResponse>(event, '/api/oauth/token', {
     method: 'POST',
     body: {
-      client_id: config.oauthClientId,
-      client_secret: config.oauthClientSecret,
+      client_id: oauth.oauthClientId,
+      client_secret: oauth.oauthClientSecret,
       code,
       grant_type: 'authorization_code',
       redirect_uri: redirectUri,
@@ -227,6 +359,36 @@ export function getIncomingCookieHeader(event: H3Event) {
   return getHeader(event, 'cookie') || '';
 }
 
+async function fetchAccountsRawResponse(
+  event: H3Event | null | undefined,
+  path: string,
+  init: RequestInit,
+): Promise<Response> {
+  if (isLocalDev(event)) {
+    return fetch(`${getAccountsOAuthBaseUrl(event)}${path}`, { ...init, redirect: 'manual' });
+  }
+
+  const bases = [PRODUCTION_ACCOUNTS_SERVER_URL, PRODUCTION_ACCOUNTS_PUBLIC_URL];
+  let last: Response | null = null;
+  for (const base of bases) {
+    const headers = new Headers(init.headers);
+    if (base === PRODUCTION_ACCOUNTS_SERVER_URL) {
+      headers.set('X-Forwarded-Host', ACCOUNTS_FORWARDED_HOST);
+    }
+    const response = await fetch(`${base}${path}`, {
+      ...init,
+      headers,
+      redirect: 'manual',
+    });
+    if (response.status >= 300 && response.status < 400) {
+      last = response;
+      continue;
+    }
+    return response;
+  }
+  return last ?? new Response('{}', { status: 502 });
+}
+
 export async function fetchAccountsSessionEndpoint<T>(
   event: H3Event,
   path: string,
@@ -238,7 +400,6 @@ export async function fetchAccountsSessionEndpoint<T>(
   } = {}
 ): Promise<{ data: T; setCookie: string[] }> {
   const { apiKey } = await getAccountsApiCredentials(event);
-  const accountsBase = getAccountsOAuthBaseUrl(event);
   const headers = new Headers();
   const cookieHeader = getIncomingCookieHeader(event);
 
@@ -254,7 +415,7 @@ export async function fetchAccountsSessionEndpoint<T>(
     headers.set('x-api-key', apiKey);
   }
 
-  const response = await fetch(`${accountsBase}${path}`, {
+  const response = await fetchAccountsRawResponse(event, path, {
     method: options.method || 'POST',
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
