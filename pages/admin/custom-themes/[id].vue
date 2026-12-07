@@ -44,6 +44,22 @@
               >
                 View theme.json
               </a>
+              <NuxtLink
+                v-if="theme.promoted_marketplace_theme_id"
+                :to="`/admin/themes/${theme.promoted_marketplace_theme_id}`"
+                class="inline-flex items-center gap-2 rounded-md border border-violet-500/40 bg-violet-500/10 px-4 py-2 text-sm font-semibold text-violet-200 shadow-sm transition-all hover:scale-105 hover:border-violet-400/60 hover:bg-violet-500/20"
+              >
+                View in theme store
+              </NuxtLink>
+              <button
+                v-else-if="theme.status === 'approved'"
+                type="button"
+                class="inline-flex items-center gap-2 rounded-md border border-violet-500/40 bg-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:scale-105 hover:bg-violet-500 disabled:opacity-50"
+                :disabled="acting"
+                @click="promoteToStore"
+              >
+                Import to theme store
+              </button>
               <button
                 type="button"
                 class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:scale-105 hover:bg-blue-500"
@@ -68,6 +84,15 @@
                 @click="showRejectModal = true"
               >
                 Reject
+              </button>
+              <button
+                v-if="theme.status === 'approved' && !theme.approval_emailed_at"
+                type="button"
+                class="rounded-md border border-sky-500/40 bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:scale-105 hover:bg-sky-500 disabled:opacity-50"
+                :disabled="acting"
+                @click="sendApprovalEmail"
+              >
+                Send approval email
               </button>
             </div>
           </div>
@@ -141,6 +166,13 @@
                 <div class="flex justify-between gap-4">
                   <dt class="text-zinc-500">Downloads</dt>
                   <dd class="text-right text-zinc-200">{{ theme.download_count ?? 0 }}</dd>
+                </div>
+                <div v-if="theme.status === 'approved'" class="flex justify-between gap-4">
+                  <dt class="text-zinc-500">Approval email</dt>
+                  <dd class="text-right text-zinc-200">
+                    <span v-if="theme.approval_emailed_at">{{ formatDate(theme.approval_emailed_at) }}</span>
+                    <span v-else class="text-amber-400/90">Not sent</span>
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -571,13 +603,58 @@ async function approve() {
   if (!confirm('Approve this theme for public distribution?')) return;
   acting.value = true;
   try {
-    await $fetch(`/api/admin/custom-themes/${themeId}/approve`, {
+    const res = await $fetch<any>(`/api/admin/custom-themes/${themeId}/approve`, {
+      method: 'POST',
+      body: {},
+    });
+    if (res?.data?.approval_email?.sent === false && res?.data?.approval_email?.reason) {
+      alert(`Approved, but approval email was not sent: ${res.data.approval_email.reason}`);
+    }
+    await refresh();
+  } catch (e: any) {
+    alert(e?.data?.message || e?.statusMessage || 'Failed to approve');
+  } finally {
+    acting.value = false;
+  }
+}
+
+async function sendApprovalEmail() {
+  if (!confirm('Send the approval notification email to this submitter’s Cloud account address?')) return;
+  acting.value = true;
+  try {
+    await $fetch(`/api/admin/custom-themes/${themeId}/send-approval-email`, {
       method: 'POST',
       body: {},
     });
     await refresh();
   } catch (e: any) {
-    alert(e?.data?.message || e?.statusMessage || 'Failed to approve');
+    alert(e?.data?.message || e?.statusMessage || 'Failed to send approval email');
+  } finally {
+    acting.value = false;
+  }
+}
+
+async function promoteToStore() {
+  if (
+    !confirm(
+      'Import this community theme into the official theme store? Files, images, and download counts will be copied to a new marketplace listing; the community listing stays as-is.'
+    )
+  ) {
+    return;
+  }
+  acting.value = true;
+  try {
+    const res = await $fetch<any>(`/api/admin/custom-themes/${themeId}/promote-to-store`, {
+      method: 'POST',
+      body: {}
+    });
+    const id = res?.data?.marketplace_theme_id;
+    await refresh();
+    if (id) {
+      await navigateTo(`/admin/themes/${id}`);
+    }
+  } catch (e: any) {
+    alert(e?.data?.message || e?.statusMessage || 'Failed to import into theme store');
   } finally {
     acting.value = false;
   }
